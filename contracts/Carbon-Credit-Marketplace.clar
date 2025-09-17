@@ -7,6 +7,9 @@
 (define-constant ERR_ALREADY_VERIFIED (err u105))
 (define-constant ERR_NOT_VERIFIER (err u106))
 (define-constant ERR_INSUFFICIENT_BALANCE (err u107))
+(define-constant ERR_NOT_RATING_PROVIDER (err u108))
+(define-constant ERR_ALREADY_RATED (err u109))
+(define-constant ERR_INVALID_SCORE (err u110))
 
 (define-data-var credit-id-counter uint u1)
 (define-data-var platform-fee-percentage uint u250)
@@ -43,6 +46,26 @@
 (define-map platform-revenue
     { block-height-key: uint }
     { amount: uint }
+)
+
+(define-map rating-providers
+    { provider: principal }
+    { is-active: bool }
+)
+
+(define-map credit-ratings
+    {
+        credit-id: uint,
+        provider: principal,
+    }
+    {
+        additionality-score: uint,
+        permanence-score: uint,
+        measurability-score: uint,
+        co-benefits-score: uint,
+        composite-score: uint,
+        rated-at: uint,
+    }
 )
 
 (define-public (create-carbon-credit
@@ -292,6 +315,79 @@
     )
 )
 
+(define-public (add-rating-provider (provider principal))
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+        (map-set rating-providers { provider: provider } { is-active: true })
+        (ok true)
+    )
+)
+
+(define-public (remove-rating-provider (provider principal))
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+        (map-set rating-providers { provider: provider } { is-active: false })
+        (ok true)
+    )
+)
+
+(define-public (rate-credit
+        (credit-id uint)
+        (additionality-score uint)
+        (permanence-score uint)
+        (measurability-score uint)
+        (co-benefits-score uint)
+    )
+    (let (
+            (credit (unwrap! (map-get? carbon-credits { credit-id: credit-id })
+                ERR_CREDIT_NOT_FOUND
+            ))
+            (provider-status (map-get? rating-providers { provider: tx-sender }))
+            (existing-rating (map-get? credit-ratings {
+                credit-id: credit-id,
+                provider: tx-sender,
+            }))
+            (composite-score (/
+                (+ additionality-score permanence-score measurability-score
+                    co-benefits-score
+                )
+                u4
+            ))
+            (current-block stacks-block-height)
+        )
+        (asserts! (is-some provider-status) ERR_NOT_RATING_PROVIDER)
+        (asserts! (get is-active (unwrap-panic provider-status))
+            ERR_NOT_RATING_PROVIDER
+        )
+        (asserts! (is-none existing-rating) ERR_ALREADY_RATED)
+        (asserts! (and (<= additionality-score u100) (> additionality-score u0))
+            ERR_INVALID_SCORE
+        )
+        (asserts! (and (<= permanence-score u100) (> permanence-score u0))
+            ERR_INVALID_SCORE
+        )
+        (asserts! (and (<= measurability-score u100) (> measurability-score u0))
+            ERR_INVALID_SCORE
+        )
+        (asserts! (and (<= co-benefits-score u100) (> co-benefits-score u0))
+            ERR_INVALID_SCORE
+        )
+
+        (map-set credit-ratings {
+            credit-id: credit-id,
+            provider: tx-sender,
+        } {
+            additionality-score: additionality-score,
+            permanence-score: permanence-score,
+            measurability-score: measurability-score,
+            co-benefits-score: co-benefits-score,
+            composite-score: composite-score,
+            rated-at: current-block,
+        })
+        (ok composite-score)
+    )
+)
+
 (define-read-only (get-credit-info (credit-id uint))
     (map-get? carbon-credits { credit-id: credit-id })
 )
@@ -347,5 +443,63 @@
             )
             none
         )
+    )
+)
+
+(define-read-only (is-rating-provider (provider principal))
+    (default-to false
+        (get is-active (map-get? rating-providers { provider: provider }))
+    )
+)
+
+(define-read-only (get-credit-rating
+        (credit-id uint)
+        (provider principal)
+    )
+    (map-get? credit-ratings {
+        credit-id: credit-id,
+        provider: provider,
+    })
+)
+
+(define-read-only (calculate-average-rating
+        (credit-id uint)
+        (providers (list 10 principal))
+    )
+    (let (
+            (rating-sum (fold sum-ratings providers {
+                total: u0,
+                count: u0,
+                credit-id: credit-id,
+            }))
+            (total (get total rating-sum))
+            (count (get count rating-sum))
+        )
+        (if (> count u0)
+            (some (/ total count))
+            none
+        )
+    )
+)
+
+(define-private (sum-ratings
+        (provider principal)
+        (acc {
+            total: uint,
+            count: uint,
+            credit-id: uint,
+        })
+    )
+    (match (map-get? credit-ratings {
+        credit-id: (get credit-id acc),
+        provider: provider,
+    })
+        rating
+        {
+            total: (+ (get total acc) (get composite-score rating)),
+            count: (+ (get count acc) u1),
+            credit-id: (get credit-id acc),
+        }
+        acc
     )
 )
