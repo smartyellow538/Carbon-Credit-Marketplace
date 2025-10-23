@@ -239,6 +239,64 @@
     )
 )
 
+(define-private (process-batch-transfer
+        (item {
+            credit-id: uint,
+            amount: uint,
+            recipient: principal,
+        })
+        (acc (response bool uint))
+    )
+    (match acc
+        okv (let (
+                (cid (get credit-id item))
+                (amt (get amount item))
+                (rcp (get recipient item))
+                (sender-bal (default-to u0
+                    (get balance
+                        (map-get? user-balances {
+                            user: tx-sender,
+                            credit-id: cid,
+                        })
+                    )))
+                (rcp-bal (default-to u0
+                    (get balance
+                        (map-get? user-balances {
+                            user: rcp,
+                            credit-id: cid,
+                        })
+                    )))
+            )
+            (asserts! (> amt u0) ERR_INVALID_AMOUNT)
+            (asserts! (>= sender-bal amt) ERR_INSUFFICIENT_BALANCE)
+            (map-set user-balances {
+                user: tx-sender,
+                credit-id: cid,
+            } { balance: (- sender-bal amt) }
+            )
+            (map-set user-balances {
+                user: rcp,
+                credit-id: cid,
+            } { balance: (+ rcp-bal amt) }
+            )
+            (ok true)
+        )
+        errv
+        acc
+    )
+)
+
+(define-public (batch-transfer-credits (items (list 50 {
+    credit-id: uint,
+    amount: uint,
+    recipient: principal,
+})))
+    (match (fold process-batch-transfer items (ok true))
+        result (ok true)
+        error (err error)
+    )
+)
+
 (define-public (add-verifier (verifier principal))
     (begin
         (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
