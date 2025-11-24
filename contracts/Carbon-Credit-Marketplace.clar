@@ -10,6 +10,7 @@
 (define-constant ERR_NOT_RATING_PROVIDER (err u108))
 (define-constant ERR_ALREADY_RATED (err u109))
 (define-constant ERR_INVALID_SCORE (err u110))
+(define-constant ERR_ALLOWANCE_EXCEEDED (err u111))
 
 (define-data-var credit-id-counter uint u1)
 (define-data-var platform-fee-percentage uint u250)
@@ -66,6 +67,15 @@
         composite-score: uint,
         rated-at: uint,
     }
+)
+
+(define-map allowances
+    {
+        owner: principal,
+        spender: principal,
+        credit-id: uint,
+    }
+    { amount: uint }
 )
 
 (define-public (create-carbon-credit
@@ -234,6 +244,76 @@
             user: recipient,
             credit-id: credit-id,
         } { balance: (+ recipient-balance amount) }
+        )
+        (ok true)
+    )
+)
+
+(define-public (set-allowance
+        (spender principal)
+        (credit-id uint)
+        (amount uint)
+    )
+    (begin
+        (map-set allowances {
+            owner: tx-sender,
+            spender: spender,
+            credit-id: credit-id,
+        } { amount: amount }
+        )
+        (ok true)
+    )
+)
+
+(define-public (transfer-from
+        (owner principal)
+        (credit-id uint)
+        (amount uint)
+        (recipient principal)
+    )
+    (let (
+            (allowed (default-to u0
+                (get amount
+                    (map-get? allowances {
+                        owner: owner,
+                        spender: tx-sender,
+                        credit-id: credit-id,
+                    })
+                )))
+            (owner-balance (default-to u0
+                (get balance
+                    (map-get? user-balances {
+                        user: owner,
+                        credit-id: credit-id,
+                    })
+                )))
+            (recipient-balance (default-to u0
+                (get balance
+                    (map-get? user-balances {
+                        user: recipient,
+                        credit-id: credit-id,
+                    })
+                )))
+        )
+        (asserts! (> amount u0) ERR_INVALID_AMOUNT)
+        (asserts! (>= allowed amount) ERR_ALLOWANCE_EXCEEDED)
+        (asserts! (>= owner-balance amount) ERR_INSUFFICIENT_BALANCE)
+
+        (map-set user-balances {
+            user: owner,
+            credit-id: credit-id,
+        } { balance: (- owner-balance amount) }
+        )
+        (map-set user-balances {
+            user: recipient,
+            credit-id: credit-id,
+        } { balance: (+ recipient-balance amount) }
+        )
+        (map-set allowances {
+            owner: owner,
+            spender: tx-sender,
+            credit-id: credit-id,
+        } { amount: (- allowed amount) }
         )
         (ok true)
     )
@@ -518,6 +598,21 @@
         credit-id: credit-id,
         provider: provider,
     })
+)
+
+(define-read-only (allowance-of
+        (owner principal)
+        (spender principal)
+        (credit-id uint)
+    )
+    (default-to u0
+        (get amount
+            (map-get? allowances {
+                owner: owner,
+                spender: spender,
+                credit-id: credit-id,
+            })
+        ))
 )
 
 (define-read-only (calculate-average-rating
